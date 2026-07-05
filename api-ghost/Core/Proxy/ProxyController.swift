@@ -66,7 +66,6 @@ final class ProxyController {
         guard installed else { return }
         do {
             try await Task.detached(priority: .userInitiated) { try provider.removeTrust() }.value
-            Preferences.shared.isCAInstalled = false
             logger.info("Revoked system trust anchor on network-mode stop")
         } catch {
             logger.error("Failed to revoke trust anchor on stop: \(error.localizedDescription)")

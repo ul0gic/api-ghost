@@ -13,10 +13,14 @@ struct BrowserTabBar: View {
             if let notice = manager.proxyFallbackNotice {
                 fallbackBanner(notice)
             }
+            if let notice = manager.coverageNotice {
+                coverageBanner(notice)
+            }
             tabRow
         }
         .background(closeActiveTabShortcut)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: manager.proxyFallbackNotice)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: manager.coverageNotice)
         .task(id: appState.interceptMode) {
             await manager.applyInterceptionState()
         }
@@ -76,6 +80,44 @@ struct BrowserTabBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color.ghostSurfaceRaised)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.ghostBorder)
+                .frame(height: 1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func coverageBanner(_ notice: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "eye.trianglebadge.exclamationmark.fill")
+                .font(.system(size: 12))
+                .foregroundColor(.ghostWarning)
+
+            Text(notice)
+                .font(.system(size: 12))
+                .foregroundColor(.ghostTextPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 0)
+
+            Button("Switch to Network Proxy", action: manager.switchToNetworkProxyFromCoverageNotice)
+                .buttonStyle(.bordered)
+                .tint(.ghostAccentSoft)
+                .controlSize(.small)
+
+            Button(action: manager.dismissCoverageNotice) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.ghostTextMuted)
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.ghostWarning.opacity(0.06))
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Color.ghostBorder)

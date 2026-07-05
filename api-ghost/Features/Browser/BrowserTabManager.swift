@@ -14,10 +14,14 @@ final class BrowserTabManager {
     /// Set when network-proxy capture is force-disabled by anti-MITM breakage; drives the fallback banner.
     var proxyFallbackNotice: String?
 
+    /// Set when JS-mode capture is likely incomplete (worker traffic, truncated frames); drives the coverage banner (BUG-010).
+    var coverageNotice: String?
+
     private let dataStore: WKWebsiteDataStore
     private let proxyController = ProxyController()
     private var appliedMode: InterceptMode?
     @ObservationIgnored private var fallbackObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var coverageObserver: (any NSObjectProtocol)?
 
     convenience init() {
         self.init(dataStore: .default())
@@ -37,11 +41,23 @@ final class BrowserTabManager {
             let host = note.userInfo?[ProxyFallback.hostKey] as? String
             MainActor.assumeIsolated { self?.handleProxyFallback(host: host) }
         }
+
+        coverageObserver = NotificationCenter.default.addObserver(
+            forName: .coverageWarning,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let reason = note.userInfo?["reason"] as? String
+            MainActor.assumeIsolated { self?.handleCoverageWarning(reason: reason) }
+        }
     }
 
     isolated deinit {
         if let fallbackObserver {
             NotificationCenter.default.removeObserver(fallbackObserver)
+        }
+        if let coverageObserver {
+            NotificationCenter.default.removeObserver(coverageObserver)
         }
     }
 
@@ -147,5 +163,36 @@ extension BrowserTabManager {
 
     func dismissProxyFallbackNotice() {
         proxyFallbackNotice = nil
+    }
+}
+
+// MARK: - Capture Coverage Signal (BUG-010)
+
+extension BrowserTabManager {
+    /// Non-blocking banner for likely-incomplete JS-mode capture; ignored in proxy mode (no worker blind spot).
+    func handleCoverageWarning(reason: String?) {
+        guard AppState.shared.interceptMode == .jsInjection, let reason else { return }
+        let notice: String
+        switch reason {
+        case "service_worker":
+            notice = "This site uses a service worker. Some API traffic may be uncaptured in JavaScript Injection "
+                + "mode. Switch to Network Proxy for full coverage."
+        case "binary_truncated":
+            notice = "Large binary WebSocket frames (over 1 MB) were captured as placeholders. "
+                + "Switch to Network Proxy to capture full payloads."
+        default:
+            return
+        }
+        guard coverageNotice != notice else { return }
+        coverageNotice = notice
+    }
+
+    func switchToNetworkProxyFromCoverageNotice() {
+        AppState.shared.interceptMode = .networkProxy
+        coverageNotice = nil
+    }
+
+    func dismissCoverageNotice() {
+        coverageNotice = nil
     }
 }

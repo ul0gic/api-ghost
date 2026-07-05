@@ -118,6 +118,10 @@ private struct MainContentWrapper: View {
         .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { _ in
             AppState.shared.selectedTab = .settings
         }
+        .onReceive(NotificationCenter.default.publisher(for: .rerunOnboarding)) { _ in
+            Preferences.shared.hasCompletedOnboarding = false
+            withAnimation(.easeInOut(duration: 0.3)) { showOnboarding = true }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .exportDatabase)) { _ in
             AppState.shared.selectedTab = .settings
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -138,4 +142,6 @@ extension Notification.Name {
     static let switchToTab = Notification.Name("switchToTab")
     static let openSettings = Notification.Name("openSettings")
     static let openSettingsToTab = Notification.Name("openSettingsToTab")
+    static let rerunOnboarding = Notification.Name("rerunOnboarding")
+    static let coverageWarning = Notification.Name("coverageWarning")
 }

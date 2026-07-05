@@ -622,13 +622,69 @@
     const OriginalWebSocket = window.WebSocket;
 
     if (OriginalWebSocket) {
+        // Emit one captured frame to Swift. `truncated` marks a frame whose bytes were dropped for size.
+        function emitWSFrame(connectionId, url, direction, messageType, data, dataSize, truncated) {
+            postToSwift({
+                type: 'websocket',
+                id: connectionId,
+                url: url,
+                event: 'message',
+                direction: direction,
+                messageType: messageType,
+                data: data,
+                dataSize: dataSize,
+                truncated: truncated,
+                timestamp: Date.now()
+            });
+        }
+
+        // Synchronous for string/ArrayBuffer/TypedArray (preserves frame order); Blob base64 is fired async.
+        function captureWSFrame(connectionId, url, direction, data) {
+            if (typeof data === 'string') {
+                emitWSFrame(connectionId, url, direction, 'text', data, data.length, false);
+                return;
+            }
+            if (data instanceof ArrayBuffer) {
+                const size = data.byteLength;
+                if (size < 1024 * 1024) {
+                    emitWSFrame(connectionId, url, direction, 'binary', binaryToBase64(data) || '[Binary data]', size, false);
+                } else {
+                    emitWSFrame(connectionId, url, direction, 'binary', `[ArrayBuffer: ${size} bytes]`, size, true);
+                }
+                return;
+            }
+            if (ArrayBuffer.isView(data)) {
+                const size = data.byteLength;
+                if (size < 1024 * 1024) {
+                    const buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+                    emitWSFrame(connectionId, url, direction, 'binary', binaryToBase64(buf) || '[Binary data]', size, false);
+                } else {
+                    emitWSFrame(connectionId, url, direction, 'binary', `[TypedArray: ${size} bytes]`, size, true);
+                }
+                return;
+            }
+            if (typeof Blob !== 'undefined' && data instanceof Blob) {
+                const size = data.size;
+                if (size < 1024 * 1024) {
+                    void (async function() {
+                        const base64 = await binaryToBase64(data) || '[Binary data]';
+                        emitWSFrame(connectionId, url, direction, 'binary', base64, size, false);
+                    })();
+                } else {
+                    emitWSFrame(connectionId, url, direction, 'binary', `[Binary blob: ${size} bytes]`, size, true);
+                }
+                return;
+            }
+            const text = String(data);
+            emitWSFrame(connectionId, url, direction, 'text', text, text.length, false);
+        }
+
         window.WebSocket = function(url, protocols) {
             const connectionId = generateConnectionId('ws');
             const absoluteUrl = toAbsoluteURL(url);
             const startTime = Date.now();
-            let messageCount = { sent: 0, received: 0 };
+            const messageCount = { sent: 0, received: 0 };
 
-            // Store connection info
             connections.set(connectionId, {
                 type: 'websocket',
                 url: absoluteUrl,
@@ -636,7 +692,6 @@
                 messageCount: messageCount
             });
 
-            // Notify Swift of WebSocket connection attempt
             postToSwift({
                 type: 'websocket',
                 id: connectionId,
@@ -646,297 +701,66 @@
                 timestamp: startTime
             });
 
-            // Create actual WebSocket
             const ws = protocols
                 ? new OriginalWebSocket(url, protocols)
                 : new OriginalWebSocket(url);
 
-            // Intercept onopen
-            Object.defineProperty(ws, 'onopen', {
-                get: function() { return this._apiGhostOnOpen; },
-                set: function(handler) {
-                    this._apiGhostOnOpen = handler;
-                    this.addEventListener('open', function(_e) {
-                        postToSwift({
-                            type: 'websocket',
-                            id: connectionId,
-                            url: absoluteUrl,
-                            event: 'open',
-                            protocol: ws.protocol,
-                            extensions: ws.extensions,
-                            timestamp: Date.now()
-                        });
-                    }, { once: true });
-                }
+            // Passive taps: capture is a side-observer on the native listener list, never the app's handler slot,
+            // so `ws.onmessage = fn` and `addEventListener` both deliver normally. Bind the native prototype method
+            // so a later `ws.addEventListener` reassignment by the page can't detach the tap.
+            const tap = OriginalWebSocket.prototype.addEventListener.bind(ws);
+
+            tap('open', function() {
+                postToSwift({
+                    type: 'websocket',
+                    id: connectionId,
+                    url: absoluteUrl,
+                    event: 'open',
+                    protocol: ws.protocol,
+                    extensions: ws.extensions,
+                    timestamp: Date.now()
+                });
             });
 
-            // Intercept onclose
-            Object.defineProperty(ws, 'onclose', {
-                get: function() { return this._apiGhostOnClose; },
-                set: function(handler) {
-                    this._apiGhostOnClose = handler;
-                    this.addEventListener('close', function(e) {
-                        postToSwift({
-                            type: 'websocket',
-                            id: connectionId,
-                            url: absoluteUrl,
-                            event: 'close',
-                            code: e.code,
-                            reason: e.reason,
-                            wasClean: e.wasClean,
-                            duration: Date.now() - startTime,
-                            messagesSent: messageCount.sent,
-                            messagesReceived: messageCount.received,
-                            timestamp: Date.now()
-                        });
-                        connections.delete(connectionId);
-                    }, { once: true });
-                }
+            tap('close', function(e) {
+                postToSwift({
+                    type: 'websocket',
+                    id: connectionId,
+                    url: absoluteUrl,
+                    event: 'close',
+                    code: e.code,
+                    reason: e.reason,
+                    wasClean: e.wasClean,
+                    duration: Date.now() - startTime,
+                    messagesSent: messageCount.sent,
+                    messagesReceived: messageCount.received,
+                    timestamp: Date.now()
+                });
+                connections.delete(connectionId);
             });
 
-            // Intercept onerror
-            Object.defineProperty(ws, 'onerror', {
-                get: function() { return this._apiGhostOnError; },
-                set: function(handler) {
-                    this._apiGhostOnError = handler;
-                    this.addEventListener('error', function(_e) {
-                        postToSwift({
-                            type: 'websocket',
-                            id: connectionId,
-                            url: absoluteUrl,
-                            event: 'error',
-                            message: 'WebSocket error',
-                            timestamp: Date.now()
-                        });
-                    }, { once: true });
-                }
+            tap('error', function() {
+                postToSwift({
+                    type: 'websocket',
+                    id: connectionId,
+                    url: absoluteUrl,
+                    event: 'error',
+                    message: 'WebSocket error',
+                    timestamp: Date.now()
+                });
             });
 
-            // Intercept onmessage
-            Object.defineProperty(ws, 'onmessage', {
-                get: function() { return this._apiGhostOnMessage; },
-                set: function(handler) {
-                    this._apiGhostOnMessage = handler;
-                    this.addEventListener('message', async function(e) {
-                        messageCount.received++;
-
-                        let data = e.data;
-                        let messageType = 'text';
-                        let dataSize = 0;
-
-                        if (typeof data === 'string') {
-                            messageType = 'text';
-                            dataSize = data.length;
-                        } else if (data instanceof Blob) {
-                            messageType = 'binary';
-                            dataSize = data.size;
-                            // Convert to base64 for small blobs
-                            if (data.size < 1024 * 1024) {
-                                data = await binaryToBase64(data) || '[Binary data]';
-                            } else {
-                                data = `[Binary blob: ${data.size} bytes]`;
-                            }
-                        } else if (data instanceof ArrayBuffer) {
-                            messageType = 'binary';
-                            dataSize = data.byteLength;
-                            if (data.byteLength < 1024 * 1024) {
-                                data = binaryToBase64(data) || '[Binary data]';
-                            } else {
-                                data = `[ArrayBuffer: ${data.byteLength} bytes]`;
-                            }
-                        }
-
-                        postToSwift({
-                            type: 'websocket',
-                            id: connectionId,
-                            url: absoluteUrl,
-                            event: 'message',
-                            direction: 'receive',
-                            messageType: messageType,
-                            data: data,
-                            dataSize: dataSize,
-                            timestamp: Date.now()
-                        });
-                    });
-                }
+            tap('message', function(e) {
+                messageCount.received++;
+                captureWSFrame(connectionId, absoluteUrl, 'receive', e.data);
             });
 
-            // Intercept send method
+            // send() is method-level — the only interception point for outbound frames; capture never gates the call.
             const originalSend = ws.send.bind(ws);
             ws.send = function(data) {
                 messageCount.sent++;
-
-                let sendData = data;
-                let messageType = 'text';
-                let dataSize = 0;
-
-                if (typeof data === 'string') {
-                    messageType = 'text';
-                    dataSize = data.length;
-                } else if (data instanceof Blob) {
-                    messageType = 'binary';
-                    dataSize = data.size;
-                    sendData = `[Binary blob: ${data.size} bytes]`;
-                } else if (data instanceof ArrayBuffer) {
-                    messageType = 'binary';
-                    dataSize = data.byteLength;
-                    if (data.byteLength < 1024 * 1024) {
-                        sendData = binaryToBase64(data) || '[Binary data]';
-                    } else {
-                        sendData = `[ArrayBuffer: ${data.byteLength} bytes]`;
-                    }
-                } else if (ArrayBuffer.isView(data)) {
-                    messageType = 'binary';
-                    dataSize = data.byteLength;
-                    sendData = `[TypedArray: ${data.byteLength} bytes]`;
-                }
-
-                postToSwift({
-                    type: 'websocket',
-                    id: connectionId,
-                    url: absoluteUrl,
-                    event: 'message',
-                    direction: 'send',
-                    messageType: messageType,
-                    data: sendData,
-                    dataSize: dataSize,
-                    timestamp: Date.now()
-                });
-
+                captureWSFrame(connectionId, absoluteUrl, 'send', data);
                 return originalSend(data);
-            };
-
-            // Intercept close method
-            const originalClose = ws.close.bind(ws);
-            ws.close = function(code, reason) {
-                postToSwift({
-                    type: 'websocket',
-                    id: connectionId,
-                    url: absoluteUrl,
-                    event: 'closing',
-                    code: code,
-                    reason: reason,
-                    timestamp: Date.now()
-                });
-
-                return originalClose(code, reason);
-            };
-
-            // Also intercept addEventListener for message events
-            const originalAddEventListener = ws.addEventListener.bind(ws);
-            ws.addEventListener = function(type, listener, options) {
-                if (type === 'message') {
-                    const wrappedListener = async function(e) {
-                        messageCount.received++;
-
-                        let data = e.data;
-                        let messageType = 'text';
-                        let dataSize = 0;
-
-                        if (typeof data === 'string') {
-                            messageType = 'text';
-                            dataSize = data.length;
-                        } else if (data instanceof Blob) {
-                            messageType = 'binary';
-                            dataSize = data.size;
-                            if (data.size < 1024 * 1024) {
-                                data = await binaryToBase64(data) || '[Binary data]';
-                            } else {
-                                data = `[Binary blob: ${data.size} bytes]`;
-                            }
-                        } else if (data instanceof ArrayBuffer) {
-                            messageType = 'binary';
-                            dataSize = data.byteLength;
-                            if (data.byteLength < 1024 * 1024) {
-                                data = binaryToBase64(data) || '[Binary data]';
-                            } else {
-                                data = `[ArrayBuffer: ${data.byteLength} bytes]`;
-                            }
-                        }
-
-                        postToSwift({
-                            type: 'websocket',
-                            id: connectionId,
-                            url: absoluteUrl,
-                            event: 'message',
-                            direction: 'receive',
-                            messageType: messageType,
-                            data: data,
-                            dataSize: dataSize,
-                            timestamp: Date.now()
-                        });
-
-                        if (typeof listener === 'function') {
-                            listener.call(this, e);
-                        } else if (listener && typeof listener.handleEvent === 'function') {
-                            listener.handleEvent(e);
-                        }
-                    };
-                    return originalAddEventListener(type, wrappedListener, options);
-                } else if (type === 'open') {
-                    const wrappedListener = function(e) {
-                        postToSwift({
-                            type: 'websocket',
-                            id: connectionId,
-                            url: absoluteUrl,
-                            event: 'open',
-                            protocol: ws.protocol,
-                            extensions: ws.extensions,
-                            timestamp: Date.now()
-                        });
-
-                        if (typeof listener === 'function') {
-                            listener.call(this, e);
-                        } else if (listener && typeof listener.handleEvent === 'function') {
-                            listener.handleEvent(e);
-                        }
-                    };
-                    return originalAddEventListener(type, wrappedListener, options);
-                } else if (type === 'close') {
-                    const wrappedListener = function(e) {
-                        postToSwift({
-                            type: 'websocket',
-                            id: connectionId,
-                            url: absoluteUrl,
-                            event: 'close',
-                            code: e.code,
-                            reason: e.reason,
-                            wasClean: e.wasClean,
-                            duration: Date.now() - startTime,
-                            messagesSent: messageCount.sent,
-                            messagesReceived: messageCount.received,
-                            timestamp: Date.now()
-                        });
-                        connections.delete(connectionId);
-
-                        if (typeof listener === 'function') {
-                            listener.call(this, e);
-                        } else if (listener && typeof listener.handleEvent === 'function') {
-                            listener.handleEvent(e);
-                        }
-                    };
-                    return originalAddEventListener(type, wrappedListener, options);
-                } else if (type === 'error') {
-                    const wrappedListener = function(e) {
-                        postToSwift({
-                            type: 'websocket',
-                            id: connectionId,
-                            url: absoluteUrl,
-                            event: 'error',
-                            message: 'WebSocket error',
-                            timestamp: Date.now()
-                        });
-
-                        if (typeof listener === 'function') {
-                            listener.call(this, e);
-                        } else if (listener && typeof listener.handleEvent === 'function') {
-                            listener.handleEvent(e);
-                        }
-                    };
-                    return originalAddEventListener(type, wrappedListener, options);
-                }
-
-                return originalAddEventListener(type, listener, options);
             };
 
             return ws;
@@ -1007,6 +831,35 @@
 
             return result;
         };
+    }
+
+    // ========================================
+    // CAPTURE COVERAGE SIGNALS
+    // ========================================
+
+    // WKUserScript cannot inject into Service/Web Workers, so worker-routed traffic is invisible in JS mode.
+    function reportServiceWorkerCoverageGap() {
+        try {
+            if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+                postToSwift({
+                    type: 'coverage_warning',
+                    reason: 'service_worker',
+                    url: window.location.href,
+                    timestamp: Date.now()
+                });
+            }
+        } catch (e) {
+            // No serviceWorker API / cross-origin restriction — nothing to signal.
+        }
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+        reportServiceWorkerCoverageGap();
+        try {
+            navigator.serviceWorker.addEventListener('controllerchange', reportServiceWorkerCoverageGap);
+        } catch (e) {
+            // Older engines expose no controllerchange event; the initial check above still ran.
+        }
     }
 
     // ========================================

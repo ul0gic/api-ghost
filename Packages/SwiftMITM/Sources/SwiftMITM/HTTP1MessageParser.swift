@@ -10,6 +10,8 @@ enum HTTP1ParserOutput: Equatable, Sendable {
     case responseHead(status: Int, headers: [HTTPHeaderField])
     case bodyChunk(byteCount: Int)
     case messageComplete
+    /// The message upgraded the connection (WebSocket handshake); all following bytes are opaque tunnel bytes.
+    case upgraded
     case failed
 }
 
@@ -24,6 +26,7 @@ final class HTTP1MessageParser {
         case bodyChunkDataTerminator(remaining: Int)
         case bodyChunkTrailer
         case bodyUntilClose
+        case tunnel
         case failed
     }
 
@@ -42,7 +45,8 @@ final class HTTP1MessageParser {
         _ bytes: Bytes,
         methodProvider: () -> String?,
         emit: (HTTP1ParserOutput) -> Void,
-        bodyBytes: (Bytes.SubSequence) -> Void = { _ in }
+        bodyBytes: (Bytes.SubSequence) -> Void = { _ in },
+        tunnelBytes: (Bytes.SubSequence) -> Void = { _ in }
     ) where Bytes.Element == UInt8, Bytes.Index == Int {
         var index = bytes.startIndex
         let end = bytes.endIndex
@@ -50,6 +54,9 @@ final class HTTP1MessageParser {
             switch phase {
             case .failed:
                 return
+            case .tunnel:
+                tunnelBytes(bytes[index..<end])
+                index = end
             case .head:
                 index = consumeHead(bytes, from: index, end: end, methodProvider: methodProvider, emit: emit)
             case .bodyLength(let remaining):
@@ -57,11 +64,8 @@ final class HTTP1MessageParser {
                     bytes, from: index, end: end, remaining: remaining, emit: emit, bodyBytes: bodyBytes
                 )
             case .bodyUntilClose:
-                let count = end - index
-                if count > 0 {
-                    emit(.bodyChunk(byteCount: count))
-                    bodyBytes(bytes[index..<end])
-                }
+                emit(.bodyChunk(byteCount: end - index))
+                bodyBytes(bytes[index..<end])
                 index = end
             case .bodyChunkSize:
                 index = consumeChunkSize(bytes, from: index, end: end, emit: emit)
@@ -240,6 +244,11 @@ final class HTTP1MessageParser {
             return
         }
         emit(.requestHead(method: String(parts[0]), path: String(parts[1]), headers: headers))
+        if Self.isWebSocketUpgrade(headers) {
+            emit(.upgraded)
+            phase = .tunnel
+            return
+        }
         enterBody(framing: framing, emit: emit)
     }
 
@@ -255,6 +264,12 @@ final class HTTP1MessageParser {
             return
         }
         let requestMethod = methodProvider()
+        if status == 101, Self.isWebSocketUpgrade(headers) {
+            emit(.responseHead(status: status, headers: headers))
+            emit(.upgraded)
+            phase = .tunnel
+            return
+        }
         guard let framing = responseFraming(status: status, method: requestMethod, headers: headers) else {
             fail(emit: emit)
             return
@@ -263,14 +278,29 @@ final class HTTP1MessageParser {
         enterBody(framing: framing, emit: emit)
     }
 
-    private enum BodyFraming {
+    private func resetForNextMessage() {
+        phase = .head
+        headBytes.removeAll(keepingCapacity: true)
+        lineBytes.removeAll(keepingCapacity: true)
+    }
+
+    private func fail(emit: (HTTP1ParserOutput) -> Void) {
+        phase = .failed
+        emit(.failed)
+    }
+}
+
+// MARK: - Body Framing
+
+private extension HTTP1MessageParser {
+    enum BodyFraming {
         case none
         case length(Int)
         case chunked
         case untilClose
     }
 
-    private func enterBody(framing: BodyFraming, emit: (HTTP1ParserOutput) -> Void) {
+    func enterBody(framing: BodyFraming, emit: (HTTP1ParserOutput) -> Void) {
         switch framing {
         case .none:
             emit(.messageComplete)
@@ -287,7 +317,7 @@ final class HTTP1MessageParser {
         }
     }
 
-    private func requestFraming(headers: [HTTPHeaderField]) -> BodyFraming? {
+    func requestFraming(headers: [HTTPHeaderField]) -> BodyFraming? {
         let chunked = Self.isChunked(headers)
         switch Self.contentLength(headers) {
         case .invalid:
@@ -299,7 +329,7 @@ final class HTTP1MessageParser {
         }
     }
 
-    private func responseFraming(status: Int, method: String?, headers: [HTTPHeaderField]) -> BodyFraming? {
+    func responseFraming(status: Int, method: String?, headers: [HTTPHeaderField]) -> BodyFraming? {
         if method?.uppercased() == "HEAD" { return BodyFraming.none }
         if (100..<200).contains(status) || status == 204 || status == 304 { return BodyFraming.none }
         let chunked = Self.isChunked(headers)
@@ -311,83 +341,5 @@ final class HTTP1MessageParser {
         case .value(let length):
             return chunked ? .chunked : .length(length)
         }
-    }
-
-    private func resetForNextMessage() {
-        phase = .head
-        headBytes.removeAll(keepingCapacity: true)
-        lineBytes.removeAll(keepingCapacity: true)
-    }
-
-    private func fail(emit: (HTTP1ParserOutput) -> Void) {
-        phase = .failed
-        emit(.failed)
-    }
-}
-
-fileprivate extension HTTP1MessageParser {
-    enum ContentLengthResult {
-        case none
-        case value(Int)
-        case invalid
-    }
-
-    static func parseHeaderFields(_ lines: [String]) -> [HTTPHeaderField] {
-        lines.compactMap { line in
-            guard let separator = line.firstIndex(of: ":") else { return nil }
-            let name = line[line.startIndex..<separator].trimmingASCIIWhitespace()
-            let value = line[line.index(after: separator)...].trimmingASCIIWhitespace()
-            return name.isEmpty ? nil : HTTPHeaderField(name: name, value: value)
-        }
-    }
-
-    static func isChunked(_ headers: [HTTPHeaderField]) -> Bool {
-        headers.contains {
-            $0.name.lowercased() == "transfer-encoding" && $0.value.lowercased().contains("chunked")
-        }
-    }
-
-    static func contentLength(_ headers: [HTTPHeaderField]) -> ContentLengthResult {
-        let fields = headers.filter { $0.name.lowercased() == "content-length" }
-        guard !fields.isEmpty else { return .none }
-        var distinct: Set<Int> = []
-        for field in fields {
-            let text = field.value.trimmingASCIIWhitespace()
-            guard !text.isEmpty, text.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }),
-                let length = Int(text) else {
-                return .invalid
-            }
-            distinct.insert(length)
-        }
-        guard distinct.count == 1, let length = distinct.first else { return .invalid }
-        return .value(length)
-    }
-
-    static func parseChunkSize(_ line: [UInt8]) -> Int? {
-        let withoutCRLF = line.dropLast(2)
-        let hex = withoutCRLF.prefix { $0 != UInt8(ascii: ";") }
-        let text = (String(bytes: hex, encoding: .utf8) ?? "").trimmingASCIIWhitespace()
-        guard !text.isEmpty, text.utf8.allSatisfy(Self.isHexDigit) else { return nil }
-        return Int(text, radix: 16)
-    }
-
-    static func isHexDigit(_ byte: UInt8) -> Bool {
-        (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66)
-    }
-
-    static func endsWithDoubleCRLF(_ bytes: [UInt8]) -> Bool {
-        bytes.count >= 4
-            && bytes[bytes.count - 4] == 13 && bytes[bytes.count - 3] == 10
-            && bytes[bytes.count - 2] == 13 && bytes[bytes.count - 1] == 10
-    }
-
-    static func endsWithCRLF(_ bytes: [UInt8]) -> Bool {
-        bytes.count >= 2 && bytes[bytes.count - 2] == 13 && bytes[bytes.count - 1] == 10
-    }
-}
-
-private extension StringProtocol {
-    func trimmingASCIIWhitespace() -> String {
-        String(drop { $0 == " " || $0 == "\t" }.reversed().drop { $0 == " " || $0 == "\t" }.reversed())
     }
 }
