@@ -96,6 +96,26 @@ final class RealtimeStore: Sendable {
         }
     }
 
+    func updateConnectionCounters(
+        connectionId: String,
+        messagesSent: Int,
+        messagesReceived: Int
+    ) throws {
+        guard let db = database else {
+            throw DatabaseError.notInitialized
+        }
+        try db.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE realtime_connections
+                    SET messages_sent = ?, messages_received = ?
+                    WHERE connection_id = ?
+                """,
+                arguments: [messagesSent, messagesReceived, connectionId]
+            )
+        }
+    }
+
     func fetchConnection(byId connectionId: String) throws -> RealtimeConnection? {
         guard let db = database else { return nil }
         return try db.read { db in

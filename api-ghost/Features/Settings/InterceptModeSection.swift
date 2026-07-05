@@ -51,6 +51,16 @@ struct InterceptModeSection: View {
                     )
                     .cornerRadius(6)
                 }
+
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Re-run Setup…") {
+                        NotificationCenter.default.post(name: .rerunOnboarding, object: nil)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Replay the first-run capture-mode and certificate walkthrough")
+                }
             }
             .padding(16)
         }

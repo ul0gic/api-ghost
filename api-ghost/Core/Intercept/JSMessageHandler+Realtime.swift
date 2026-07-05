@@ -71,6 +71,8 @@ extension JSMessageHandler {
         let messageType = dict["messageType"] as? String ?? "text"
         let data = dict["data"] as? String
         let dataSize = dict["dataSize"] as? Int ?? data?.count ?? 0
+        var runningSent = 0
+        var runningReceived = 0
         withLock {
             if var state = activeConnections[connectionId] {
                 if isSend {
@@ -79,7 +81,16 @@ extension JSMessageHandler {
                     state.messagesReceived += 1; state.bytesReceived += dataSize
                 }
                 activeConnections[connectionId] = state
+                runningSent = state.messagesSent
+                runningReceived = state.messagesReceived
             }
+        }
+        Task {
+            try? RealtimeStore.shared.updateConnectionCounters(
+                connectionId: connectionId,
+                messagesSent: runningSent,
+                messagesReceived: runningReceived
+            )
         }
         let dataType: MessageDataType = messageType == "binary" ? .binary : .text
         storeRealtimeMsg(
@@ -90,6 +101,13 @@ extension JSMessageHandler {
             data: data,
             dataSize: dataSize
         )
+        if dict["truncated"] as? Bool == true {
+            NotificationCenter.default.post(
+                name: .coverageWarning,
+                object: nil,
+                userInfo: ["reason": "binary_truncated", "tabId": sourceTabId as Any]
+            )
+        }
         rtLog.debug("WebSocket \(isSend ? "sent" : "received"): \(dataSize) bytes")
     }
 

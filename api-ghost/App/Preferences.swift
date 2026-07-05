@@ -8,8 +8,6 @@ final class Preferences {
     private enum Keys {
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
         static let interceptMode = "interceptMode"
-        static let isCAInstalled = "isCAInstalled"
-        static let proxyPort = "proxyPort"
         static let allowInternalProxyTargets = "allowInternalProxyTargets"
         static let inspectorPanelHeight = "inspectorPanelHeight"
         static let inspectorPanelWidth = "inspectorPanelWidth"
@@ -38,20 +36,7 @@ final class Preferences {
         set { defaults.set(newValue.rawValue, forKey: Keys.interceptMode) }
     }
 
-    var isCAInstalled: Bool {
-        get { defaults.bool(forKey: Keys.isCAInstalled) }
-        set { defaults.set(newValue, forKey: Keys.isCAInstalled) }
-    }
-
     // MARK: - Proxy Settings
-
-    var proxyPort: Int {
-        get {
-            let port = defaults.integer(forKey: Keys.proxyPort)
-            return port == 0 ? 8080 : port
-        }
-        set { defaults.set(newValue, forKey: Keys.proxyPort) }
-    }
 
     /// Opt-in to let the proxy dial loopback/RFC1918/link-local upstreams (e.g. localhost dev APIs); denied by default.
     var allowInternalProxyTargets: Bool {

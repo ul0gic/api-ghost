@@ -34,8 +34,18 @@ final class ProxyCaptureSink: CaptureEventSink, @unchecked Sendable {
 
     private let lock = NSLock()
     private var pending: [UUID: Pending] = [:]
+    private let webSocketRouter = WebSocketCaptureRouter()
 
     func receive(_ event: CaptureEvent) {
+        switch event {
+        case .webSocketOpen, .webSocketFrame, .webSocketClose:
+            receiveWebSocket(event)
+        default:
+            receiveHTTP(event)
+        }
+    }
+
+    private func receiveHTTP(_ event: CaptureEvent) {
         switch event {
         case .requestHead(let head):
             withLock {
@@ -66,12 +76,30 @@ final class ProxyCaptureSink: CaptureEventSink, @unchecked Sendable {
         case let .streamError(requestID, message):
             withLock { _ = pending.removeValue(forKey: requestID) }
             logger.debug("Proxy stream error \(requestID): \(message)")
+        case .webSocketOpen, .webSocketFrame, .webSocketClose:
+            break // routed by receiveWebSocket(_:)
+        }
+    }
+
+    private func receiveWebSocket(_ event: CaptureEvent) {
+        switch event {
+        case let .webSocketOpen(connectionID, _, permessageDeflate):
+            let url = withLock { pending[connectionID].map { Self.webSocketURL($0.request) } } ?? "wss://"
+            webSocketRouter.open(id: connectionID, url: url, permessageDeflate: permessageDeflate)
+        case .webSocketFrame(let frame):
+            webSocketRouter.frame(frame)
+        case let .webSocketClose(connectionID, _, code, reason):
+            withLock { _ = pending.removeValue(forKey: connectionID) }
+            webSocketRouter.close(id: connectionID, code: code, reason: reason)
+        default:
+            break
         }
     }
 
     /// Drops all in-flight tracking; call when the proxy stops so buffered bodies of abandoned streams are released (BUG-004).
     func reset() {
         withLock { pending.removeAll() }
+        webSocketRouter.reset()
     }
 
     private func withLock<T>(_ body: () -> T) -> T {
@@ -246,6 +274,11 @@ private extension ProxyCaptureSink {
         let target = name.lowercased()
         for (key, value) in headers where key.lowercased() == target { return value }
         return nil
+    }
+
+    nonisolated static func webSocketURL(_ head: CapturedRequestHead) -> String {
+        let (host, _) = splitAuthority(head.authority, scheme: "https")
+        return "wss://\(host)\(head.path)"
     }
 
     nonisolated static func splitAuthority(_ authority: String, scheme: String) -> (host: String, port: Int?) {

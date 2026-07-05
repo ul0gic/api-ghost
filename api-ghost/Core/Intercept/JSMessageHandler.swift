@@ -69,6 +69,8 @@ final class JSMessageHandler: NSObject, WKScriptMessageHandler {
             handleWebSocket(dict: dict)
         case "sse", "sse_connect":
             handleSSE(dict: dict)
+        case "coverage_warning":
+            handleCoverageWarning(dict: dict)
         default:
             logger.warning("Unknown message type: \(type)")
         }
@@ -250,6 +252,22 @@ final class JSMessageHandler: NSObject, WKScriptMessageHandler {
                 logger.error("Failed to save stream chunk: \(error)")
             }
         }
+    }
+
+    // MARK: - Coverage Warnings
+
+    /// Signals a JS-mode capture blind spot (worker-hosted traffic, truncated frames) so the UI can warn the user.
+    private func handleCoverageWarning(dict: [String: Any]) {
+        guard let reason = dict["reason"] as? String else { return }
+        NotificationCenter.default.post(
+            name: .coverageWarning,
+            object: nil,
+            userInfo: [
+                "reason": reason,
+                "tabId": sourceTabId as Any,
+                "url": dict["url"] as Any
+            ]
+        )
     }
 
     // MARK: - Connection Utilities

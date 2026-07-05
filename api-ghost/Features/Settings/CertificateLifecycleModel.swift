@@ -64,7 +64,6 @@ final class CertificateLifecycleModel {
             errorMessage = error.localizedDescription
         }
         status = manager.status()
-        Preferences.shared.isCAInstalled = status == .installedTrusted
         runningAction = nil
     }
 }

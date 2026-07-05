@@ -18,6 +18,10 @@ final class HTTP1CaptureTapHandler: ChannelInboundHandler {
     private let captureBodyLimit: Int
     private var currentID: UUID?
     private var bodyBuffer: CaptureBodyBuffer
+    private var webSocket: WebSocketFrameDecoder?
+    private var connectionID: UUID?
+    private var permessageDeflate = false
+    private var closeEmitted = false
 
     init(
         direction: Direction,
@@ -45,53 +49,24 @@ final class HTTP1CaptureTapHandler: ChannelInboundHandler {
                 return exchange?.method
             },
             emit: { [self] output in handle(output) },
-            bodyBytes: { [self] chunk in captureBody(chunk) }
+            bodyBytes: { [self] chunk in captureBody(chunk) },
+            tunnelBytes: { [self] chunk in captureWebSocket(chunk) }
         )
         context.fireChannelRead(data)
     }
 
     func channelInactive(context: ChannelHandlerContext) {
         parser.finish { [self] output in handle(output) }
+        if webSocket != nil { emitWebSocketClose(code: nil, reason: nil) }
         context.fireChannelInactive()
     }
 
     private func handle(_ output: HTTP1ParserOutput) {
         switch output {
         case let .requestHead(method, path, headers):
-            let id = UUID()
-            currentID = id
-            bodyBuffer = CaptureBodyBuffer(limit: captureBodyLimit)
-            correlator.enqueue(id: id, method: method)
-            let host = headers.first { $0.name.lowercased() == "host" }?.value ?? authority
-            sink.receive(
-                .requestHead(
-                    CapturedRequestHead(
-                        id: id,
-                        timestamp: Date(),
-                        scheme: "https",
-                        authority: host,
-                        method: method,
-                        path: path,
-                        version: .http11,
-                        headers: headers
-                    )
-                )
-            )
+            emitRequestHead(method: method, path: path, headers: headers)
         case let .responseHead(status, headers):
-            let id = currentID ?? UUID()
-            currentID = id
-            bodyBuffer = CaptureBodyBuffer(limit: captureBodyLimit)
-            sink.receive(
-                .responseHead(
-                    CapturedResponseHead(
-                        requestID: id,
-                        timestamp: Date(),
-                        status: status,
-                        version: .http11,
-                        headers: headers
-                    )
-                )
-            )
+            emitResponseHead(status: status, headers: headers)
         case .bodyChunk:
             break // body bytes are emitted via captureBody(_:) on the bodyBytes path
         case .messageComplete:
@@ -103,9 +78,93 @@ final class HTTP1CaptureTapHandler: ChannelInboundHandler {
                     : .responseEnd(requestID: id, truncated: truncated)
             )
             currentID = nil
+        case .upgraded:
+            connectionID = currentID
+            webSocket = WebSocketFrameDecoder(captureLimit: captureBodyLimit)
+            if direction == .response, let id = connectionID {
+                sink.receive(.webSocketOpen(connectionID: id, timestamp: Date(), permessageDeflate: permessageDeflate))
+            }
         case .failed:
             break
         }
+    }
+
+    private func emitRequestHead(method: String, path: String, headers: [HTTPHeaderField]) {
+        let id = UUID()
+        currentID = id
+        bodyBuffer = CaptureBodyBuffer(limit: captureBodyLimit)
+        correlator.enqueue(id: id, method: method)
+        let host = headers.first { $0.name.lowercased() == "host" }?.value ?? authority
+        sink.receive(
+            .requestHead(
+                CapturedRequestHead(
+                    id: id,
+                    timestamp: Date(),
+                    scheme: "https",
+                    authority: host,
+                    method: method,
+                    path: path,
+                    version: .http11,
+                    headers: headers
+                )
+            )
+        )
+    }
+
+    private func emitResponseHead(status: Int, headers: [HTTPHeaderField]) {
+        let id = currentID ?? UUID()
+        currentID = id
+        bodyBuffer = CaptureBodyBuffer(limit: captureBodyLimit)
+        permessageDeflate = Self.negotiatesPermessageDeflate(headers)
+        sink.receive(
+            .responseHead(
+                CapturedResponseHead(
+                    requestID: id,
+                    timestamp: Date(),
+                    status: status,
+                    version: .http11,
+                    headers: headers
+                )
+            )
+        )
+    }
+
+    private func captureWebSocket<Bytes: Collection>(_ chunk: Bytes) where Bytes.Element == UInt8 {
+        guard let id = connectionID, let decoder = webSocket else { return }
+        let wsDirection: WebSocketDirection = direction == .request ? .clientToServer : .serverToClient
+        decoder.decode(chunk) { [self] frame in
+            sink.receive(
+                .webSocketFrame(
+                    CapturedWebSocketFrame(
+                        connectionID: id,
+                        timestamp: Date(),
+                        direction: wsDirection,
+                        opcode: frame.opcode,
+                        fin: frame.fin,
+                        compressed: frame.compressed,
+                        bytes: frame.bytes,
+                        byteCount: frame.byteCount,
+                        truncated: frame.truncated,
+                        closeCode: frame.closeCode,
+                        closeReason: frame.closeReason
+                    )
+                )
+            )
+            if frame.opcode == .connectionClose {
+                emitWebSocketClose(code: frame.closeCode, reason: frame.closeReason)
+            }
+        }
+    }
+
+    private func emitWebSocketClose(code: Int?, reason: String?) {
+        guard let id = connectionID, !closeEmitted else { return }
+        closeEmitted = true
+        sink.receive(.webSocketClose(connectionID: id, timestamp: Date(), code: code, reason: reason))
+    }
+
+    private static func negotiatesPermessageDeflate(_ headers: [HTTPHeaderField]) -> Bool {
+        let field = headers.first { $0.name.lowercased() == "sec-websocket-extensions" }
+        return field?.value.lowercased().contains("permessage-deflate") ?? false
     }
 
     private func captureBody<Bytes: Collection>(_ chunk: Bytes) where Bytes.Element == UInt8 {

@@ -6,6 +6,9 @@ import NIOHTTP2
 import NIOPosix
 import NIOSSL
 import NIOTLS
+import os
+
+private let alpnLog = Logger(subsystem: "corelift.api-ghost", category: "ProxyALPN")
 
 /// The app-facing MITM proxy: listen → CONNECT → per-SNI TLS terminate → ALPN branch (h2/http1.1)
 /// → re-originate upstream → tap → emit `CaptureEvent`s. The engine knows nothing of storage or UI.
@@ -149,6 +152,9 @@ public final class ProxyServer: Sendable {
         guard let target = Self.splitAuthority(authority) else {
             return inbound.eventLoop.makeFailedFuture(ProxyServerError.invalidAuthority(authority))
         }
+        // WS-over-h2 (RFC 8441) is not decoded; wss normally negotiates http/1.1, which the h1 tap frame-decodes.
+        let negotiated = alpn.isEmpty ? "http/1.1 (fallback)" : alpn
+        alpnLog.debug("ALPN \(negotiated, privacy: .public) for \(authority, privacy: .public)")
         if alpn == ALPNProtocol.http2.rawValue {
             return bridgeHTTP2(inbound: inbound, host: target.host, port: target.port)
         }

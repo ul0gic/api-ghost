@@ -12,6 +12,8 @@ struct NavigationBar: View {
 
             URLTextField(viewModel: viewModel, isFocused: $urlFieldFocused)
 
+            CaptureModeChip()
+
             RecordingIndicator()
         }
         .padding(.horizontal, 12)
