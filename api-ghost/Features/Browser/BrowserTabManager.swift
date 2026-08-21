@@ -153,6 +153,10 @@ extension BrowserTabManager {
     /// `applyInterceptionState`, and capture continues over JS injection so browsing isn't blocked.
     func handleProxyFallback(host: String?) {
         guard AppState.shared.interceptMode == .networkProxy else { return }
+        if ProcessInfo.processInfo.environment["APIGHOST_KEEP_PROXY"] != nil {
+            logger.info("Proxy MITM rejected for \(host ?? "unknown"); fallback suppressed (debug)")
+            return
+        }
         AppState.shared.interceptMode = .jsInjection
         let target = host.map { "“\($0)”" } ?? "this site"
         proxyFallbackNotice =
