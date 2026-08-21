@@ -183,7 +183,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				EF9EAE932EF2104B000E566D /* XCRemoteSwiftPackageReference "GRDB.swift" */,
-				AAB100000000000000000001 /* XCLocalSwiftPackageReference "Packages/SwiftMITM" */,
+				AAB100000000000000000001 /* XCRemoteSwiftPackageReference "swift-mitm" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = EF9EAE7F2EF2104A000E566D /* Products */;
@@ -517,13 +517,6 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCLocalSwiftPackageReference section */
-		AAB100000000000000000001 /* XCLocalSwiftPackageReference "Packages/SwiftMITM" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = Packages/SwiftMITM;
-		};
-/* End XCLocalSwiftPackageReference section */
-
 /* Begin XCRemoteSwiftPackageReference section */
 		EF9EAE932EF2104B000E566D /* XCRemoteSwiftPackageReference "GRDB.swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -531,6 +524,14 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 7.0.0;
+			};
+		};
+		AAB100000000000000000001 /* XCRemoteSwiftPackageReference "swift-mitm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ul0gic/swift-mitm.git";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 0.2.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -543,6 +544,7 @@
 		};
 		AAB100000000000000000002 /* SwiftMITM */ = {
 			isa = XCSwiftPackageProductDependency;
+			package = AAB100000000000000000001 /* XCRemoteSwiftPackageReference "swift-mitm" */;
 			productName = SwiftMITM;
 		};
 		EF9EAE912EF2104B000E566D /* GRDB */ = {

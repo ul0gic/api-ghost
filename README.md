@@ -80,7 +80,7 @@ flowchart TB
     classDef default fill:#00D9FF,stroke:#00B8D9,color:#0A0A0A,stroke-width:1px;
 ```
 
-**Dual interception.** You browse a target in the embedded WebView, and APIGhost records the API traffic it generates. JS interception needs zero setup and no certificate. Network-proxy mode adds TLS MITM through a local `SwiftMITM` engine over SwiftNIO, routed via `WKWebsiteDataStore.proxyConfigurations`. It captures what page-context JS can't see: service-worker traffic, browser-managed headers, and raw bytes on the wire.
+**Dual interception.** You browse a target in the embedded WebView, and APIGhost records the API traffic it generates. JS interception needs zero setup and no certificate. Network-proxy mode adds TLS MITM through the [`swift-mitm`](https://github.com/ul0gic/swift-mitm) engine (SwiftNIO), routed via `WKWebsiteDataStore.proxyConfigurations`. It captures what page-context JS can't see: service-worker traffic, browser-managed headers, and raw bytes on the wire.
 
 **Schemaless SQLite.** Captures are stored raw. Request, response, headers, bodies, timing, and metadata all live in one flat, queryable table. There's no rigid ORM shape to fight, and the single `.sqlite` file is the export, so handing it to an LLM (or `sqlite3`) needs zero conversion.
 

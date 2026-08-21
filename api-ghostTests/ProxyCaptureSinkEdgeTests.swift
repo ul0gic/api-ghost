@@ -164,4 +164,80 @@ struct ProxyCaptureSinkEdgeTests {
             #expect(captured.isStreaming, "an Upgrade: websocket request header alone classifies as streaming")
         }
     }
+
+    @Test
+    func opaqueAndConnectionFailureEventsStoreNothingAndLeaveSinkUsable() async throws {
+        try await CaptureBridge.withExclusiveCaptureState {
+            prepare()
+            defer { TrafficCapture.shared.isCapturing = false }
+            let opaqueHost = CaptureBridge.uniqueHost("proxy-opaque")
+            let httpHost = CaptureBridge.uniqueHost("proxy-after-opaque")
+            let sink = ProxyCaptureSink()
+            let flowID = UUID()
+            let target = CapturedTarget(
+                destination: CapturedNetworkEndpoint(address: "203.0.113.9", port: 443),
+                logicalAuthority: opaqueHost,
+                ingressProvenance: .explicitConnect
+            )
+
+            sink.receive(.opaqueOpen(CapturedOpaqueFlow(id: flowID, timestamp: Date(), target: target)))
+            sink.receive(.opaqueData(
+                flowID: flowID, timestamp: Date(), direction: .clientToServer, bytes: [0x16, 0x03], byteCount: 2
+            ))
+            sink.receive(.opaqueDirectionEnd(
+                flowID: flowID, timestamp: Date(), direction: .clientToServer, byteCount: 2, truncated: false
+            ))
+            sink.receive(.opaqueClose(flowID: flowID, timestamp: Date(), reason: .completed))
+            sink.receive(.opaqueError(flowID: UUID(), timestamp: Date(), reason: .transportFailure))
+            sink.receive(.connectionFailure(CapturedConnectionFailure(
+                id: UUID(), timestamp: Date(), reason: .tlsHandshakeFailed, target: target
+            )))
+            sink.receive(.requestTrailers(requestID: UUID(), headers: [HTTPHeaderField(name: "x", value: "y")]))
+
+            #expect(await CaptureBridge.confirmNeverCaptured(host: opaqueHost), "non-HTTP events produce no capture")
+
+            ProxyEventFixture.drive(into: sink, host: httpHost, path: "/v1/still-works")
+            let captured = try #require(await CaptureBridge.waitForRecent(host: httpHost))
+            #expect(captured.path == "/v1/still-works", "the sink keeps capturing HTTP after opaque/failure events")
+        }
+    }
+
+    @Test
+    func trailersMergeIntoHeadersWithoutOverridingHeadValues() async throws {
+        try await CaptureBridge.withExclusiveCaptureState {
+            prepare()
+            defer { TrafficCapture.shared.isCapturing = false }
+            let host = CaptureBridge.uniqueHost("proxy-trailers")
+            let id = UUID()
+            let sink = ProxyCaptureSink()
+
+            sink.receive(.requestHead(ProxyEventFixture.requestHead(id: id, host: host, method: "POST", path: "/rpc")))
+            sink.receive(.requestTrailers(requestID: id, headers: [HTTPHeaderField(name: "x-req-trailer", value: "1")]))
+            sink.receive(.requestEnd(requestID: id, truncated: false))
+            sink.receive(.responseHead(CapturedResponseHead(
+                requestID: id,
+                timestamp: Date(),
+                status: 200,
+                version: .http2,
+                headers: [HTTPHeaderField(name: "Content-Type", value: "application/grpc")]
+            )))
+            sink.receive(.responseBodyChunk(requestID: id, bytes: Array("{}".utf8), byteCount: 2))
+            sink.receive(.responseTrailers(requestID: id, headers: [
+                HTTPHeaderField(name: "grpc-status", value: "0"),
+                HTTPHeaderField(name: "Content-Type", value: "text/plain")
+            ]))
+            sink.receive(.responseEnd(requestID: id, truncated: false))
+
+            let captured = try #require(await CaptureBridge.waitForRecent(host: host))
+            let responseHeaders = try JSONDecoder().decode(
+                [String: String].self, from: Data(try #require(captured.responseHeaders).utf8)
+            )
+            let requestHeaders = try JSONDecoder().decode(
+                [String: String].self, from: Data(try #require(captured.requestHeaders).utf8)
+            )
+            #expect(responseHeaders["grpc-status"] == "0", "trailers the head lacked are merged in")
+            #expect(responseHeaders["Content-Type"] == "application/grpc", "a trailer never overrides a head value")
+            #expect(requestHeaders["x-req-trailer"] == "1")
+        }
+    }
 }

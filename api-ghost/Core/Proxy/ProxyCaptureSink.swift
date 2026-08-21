@@ -11,20 +11,24 @@ final class ProxyCaptureSink: CaptureEventSink, @unchecked Sendable {
         let request: CapturedRequestHead
         var requestBody: Data
         var requestBodyBytes: Int
+        var requestTrailers: [HTTPHeaderField]
         var requestTruncated: Bool
         var response: CapturedResponseHead?
         var responseBody: Data
         var responseBodyBytes: Int
+        var responseTrailers: [HTTPHeaderField]
         var responseTruncated: Bool
 
         init(request: CapturedRequestHead) {
             self.request = request
             requestBody = Data()
             requestBodyBytes = 0
+            requestTrailers = []
             requestTruncated = false
             response = nil
             responseBody = Data()
             responseBodyBytes = 0
+            responseTrailers = []
             responseTruncated = false
         }
     }
@@ -38,14 +42,25 @@ final class ProxyCaptureSink: CaptureEventSink, @unchecked Sendable {
 
     func receive(_ event: CaptureEvent) {
         switch event {
+        case .requestHead, .requestBodyChunk, .requestTrailers, .requestEnd:
+            receiveRequest(event)
+        case .responseHead, .responseBodyChunk, .responseTrailers, .responseEnd, .streamError:
+            receiveResponse(event)
         case .webSocketOpen, .webSocketFrame, .webSocketClose:
             receiveWebSocket(event)
-        default:
-            receiveHTTP(event)
+        case .opaqueOpen(let flow):
+            logger.debug("Opaque flow \(flow.id) opened to \(flow.target.logicalAuthority)")
+        case .opaqueData, .opaqueDirectionEnd, .opaqueClose:
+            break
+        case let .opaqueError(flowID, _, reason):
+            logger.debug("Opaque flow \(flowID) failed: \(reason.rawValue, privacy: .public)")
+        case .connectionFailure(let failure):
+            let target = failure.target?.logicalAuthority ?? "unknown"
+            logger.info("Proxy connection failed reason=\(failure.reason.rawValue, privacy: .public) target=\(target)")
         }
     }
 
-    private func receiveHTTP(_ event: CaptureEvent) {
+    private func receiveRequest(_ event: CaptureEvent) {
         switch event {
         case .requestHead(let head):
             withLock {
@@ -57,8 +72,17 @@ final class ProxyCaptureSink: CaptureEventSink, @unchecked Sendable {
                 pending[requestID]?.requestBody.append(contentsOf: bytes)
                 pending[requestID]?.requestBodyBytes += byteCount
             }
+        case let .requestTrailers(requestID, headers):
+            withLock { pending[requestID]?.requestTrailers.append(contentsOf: headers) }
         case let .requestEnd(requestID, truncated):
             withLock { pending[requestID]?.requestTruncated = truncated }
+        default:
+            break
+        }
+    }
+
+    private func receiveResponse(_ event: CaptureEvent) {
+        switch event {
         case .responseHead(let head):
             withLock { pending[head.requestID]?.response = head }
         case let .responseBodyChunk(requestID, bytes, byteCount):
@@ -66,6 +90,8 @@ final class ProxyCaptureSink: CaptureEventSink, @unchecked Sendable {
                 pending[requestID]?.responseBody.append(contentsOf: bytes)
                 pending[requestID]?.responseBodyBytes += byteCount
             }
+        case let .responseTrailers(requestID, headers):
+            withLock { pending[requestID]?.responseTrailers.append(contentsOf: headers) }
         case let .responseEnd(requestID, truncated):
             let record = withLock { () -> Pending? in
                 pending[requestID]?.responseTruncated = truncated
@@ -76,8 +102,8 @@ final class ProxyCaptureSink: CaptureEventSink, @unchecked Sendable {
         case let .streamError(requestID, message):
             withLock { _ = pending.removeValue(forKey: requestID) }
             logger.debug("Proxy stream error \(requestID): \(message)")
-        case .webSocketOpen, .webSocketFrame, .webSocketClose:
-            break // routed by receiveWebSocket(_:)
+        default:
+            break
         }
     }
 
@@ -166,8 +192,8 @@ private extension ProxyCaptureSink {
             let head = record.request
             (host, port) = splitAuthority(head.authority, scheme: head.scheme)
             (path, query) = splitPathQuery(head.path)
-            requestHeaders = dictionary(head.headers)
-            responseHeaders = record.response.map { dictionary($0.headers) }
+            requestHeaders = dictionary(head.headers, trailers: record.requestTrailers)
+            responseHeaders = record.response.map { dictionary($0.headers, trailers: record.responseTrailers) }
             contentType = responseHeaders.flatMap { headerValue($0, "content-type")?.beforeSemicolon }
         }
     }
@@ -258,15 +284,20 @@ private extension ProxyCaptureSink {
         return components.url
     }
 
-    /// Covers WS-over-HTTP/1.1 (Upgrade handshake / 101). WS-over-h2 (RFC 8441) is not proxied — capture it in JS-injection mode.
+    /// Classifies the HTTP row only; WS frames (h1 Upgrade and h2 RFC 8441 alike) flow via `webSocket*` events.
     nonisolated static func isWebSocket(requestHeaders: [String: String], status: Int?) -> Bool {
         if status == 101 { return true }
         return headerValue(requestHeaders, "upgrade")?.lowercased().contains("websocket") ?? false
     }
 
-    nonisolated static func dictionary(_ fields: [HTTPHeaderField]) -> [String: String] {
+    /// Trailers never override a header of the same name — they only add what the head lacked (e.g. `grpc-status`).
+    nonisolated static func dictionary(
+        _ fields: [HTTPHeaderField],
+        trailers: [HTTPHeaderField] = []
+    ) -> [String: String] {
         var dict: [String: String] = [:]
         for field in fields { dict[field.name] = field.value }
+        for field in trailers where dict[field.name] == nil { dict[field.name] = field.value }
         return dict
     }
 

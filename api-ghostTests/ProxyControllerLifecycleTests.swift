@@ -40,7 +40,7 @@ struct ProxyControllerLifecycleTests {
     private static func isolatedAuthority() -> (CertificateAuthorityManager, KeychainManager) {
         let service = "corelift.api-ghost.tests.\(UUID().uuidString)"
         let keychain = KeychainManager(service: service)
-        return (CertificateAuthorityManager(keychain: keychain, trustDomain: .user), keychain)
+        return (CertificateAuthorityManager(keychain: keychain), keychain)
     }
 
     @Test

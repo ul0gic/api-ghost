@@ -51,10 +51,6 @@ struct CertificateAuthoritySection: View {
                 trustWarningBanner
             }
 
-            if model.status == .generatedNotTrusted {
-                reTrustHint
-            }
-
             if let message = model.errorMessage {
                 Label(message, systemImage: "xmark.octagon.fill")
                     .font(.system(size: 12))
@@ -97,8 +93,8 @@ struct CertificateAuthoritySection: View {
                     .foregroundColor(.ghostTextPrimary)
                 Text("""
                 Every app on this Mac trusts certificates this CA signs. Remove trust before uninstalling APIGhost — \
-                deleting the app does not revoke it. Trust is also revoked automatically when you leave Network Proxy \
-                mode.
+                deleting the app does not revoke it. Trust stays until you remove it here; switching capture modes \
+                never changes it.
                 """)
                     .font(.system(size: 12))
                     .foregroundColor(.ghostTextSecondary)
@@ -111,29 +107,6 @@ struct CertificateAuthoritySection: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.ghostWarning.opacity(0.4), lineWidth: 1)
-        )
-        .cornerRadius(10)
-    }
-
-    private var reTrustHint: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "info.circle.fill")
-                .font(.system(size: 16))
-                .foregroundColor(.ghostAccent)
-            Text("""
-            Trust was removed when you left Network Proxy mode. Click Install & Trust to resume intercepting \
-            TLS traffic — macOS will prompt for your password.
-            """)
-                .font(.system(size: 12))
-                .foregroundColor(.ghostTextSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(16)
-        .background(Color.ghostAccent.opacity(0.1))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.ghostAccent.opacity(0.4), lineWidth: 1)
         )
         .cornerRadius(10)
     }
@@ -221,8 +194,7 @@ struct CertificateAuthoritySection: View {
         switch action {
         case .rotate:
             return """
-            A new key replaces the old trust anchor. Leaf certificates already issued become invalid. \
-            macOS will prompt for your password.
+            A new key replaces the old trust anchor. Leaf certificates already issued become invalid.
             """
         case .remove:
             return """
