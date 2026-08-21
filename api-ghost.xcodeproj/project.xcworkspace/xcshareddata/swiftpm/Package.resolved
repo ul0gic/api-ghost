@@ -60,8 +60,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ul0gic/swift-mitm.git",
       "state" : {
-        "revision" : "65462418f473619ca47afcdf53a63cd3fcd8c0bb",
-        "version" : "0.2.0"
+        "revision" : "1b99f898e7b857db7817f20a458300aea07570cd",
+        "version" : "0.2.1"
       }
     },
     {
