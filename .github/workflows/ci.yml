@@ -35,13 +35,10 @@ jobs:
           unzip -o "$RUNNER_TEMP/swiftlint.zip" -d "$RUNNER_TEMP/swiftlint"
           echo "$RUNNER_TEMP/swiftlint" >> "$GITHUB_PATH"
 
-      # Explicit source roots: never descend into the 2 GB SwiftMITM/.build, and lint api-ghostTests.
       - name: Lint
         run: |
           swiftlint version
-          swiftlint lint --strict --reporter github-actions-logging \
-            api-ghost api-ghostTests \
-            Packages/SwiftMITM/Sources Packages/SwiftMITM/Tests Packages/SwiftMITM/Package.swift
+          swiftlint lint --strict --reporter github-actions-logging api-ghost api-ghostTests
 
   build-test:
     name: Build (Debug) + Test

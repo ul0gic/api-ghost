@@ -25,8 +25,7 @@ extension CertificateAuthorityManager.TrustStatus {
             return "Generate a local CA to enable Network Proxy mode. The private key stays in your Keychain."
         case .generatedNotTrusted:
             return """
-            The CA key is in your Keychain. Install and trust it in macOS before Network Proxy works — \
-            macOS prompts for your password.
+            The CA key is in your Keychain. Install and trust it in macOS before Network Proxy works.
             """
         case .installedTrusted:
             return "Network Proxy mode is ready. APIGhost decrypts TLS using this CA, trusted by macOS frameworks only."
@@ -156,7 +155,7 @@ struct CertificateDetailTable: View {
 
     private var rows: [Row] {
         [
-            Row(label: "Subject", value: "APIGhost MITM Root", valueColor: .ghostTextSecondary),
+            Row(label: "Subject", value: CertificateAuthorityManager.rootCommonName, valueColor: .ghostTextSecondary),
             Row(label: "Key Type", value: "EC P-256 (secp256r1)", valueColor: .ghostTextSecondary),
             Row(label: "Key Storage", value: "Keychain (corelift.api-ghost)", valueColor: .ghostAccent),
             Row(label: "Validity", value: "10 years from generation", valueColor: .ghostTextSecondary),

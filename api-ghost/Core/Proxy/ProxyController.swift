@@ -4,6 +4,14 @@ import os
 
 private let logger = Logger(subsystem: "corelift.api-ghost", category: "ProxyController")
 
+/// Engine surface the controller drives; app-local so tests inject a fake that never binds a socket.
+nonisolated protocol ProxyServing: Sendable {
+    func start(host: String, port: Int) async throws -> Int
+    func stop() async throws
+}
+
+extension ProxyServer: ProxyServing {}
+
 /// Owns the network-mode MITM proxy lifecycle. Start/stop is driven by `InterceptMode`; the bound
 /// ephemeral port is what the browser's `WKWebsiteDataStore.proxyConfigurations` points at.
 @MainActor
@@ -55,20 +63,6 @@ final class ProxyController {
             logger.info("Proxy stopped")
         } catch {
             logger.error("Proxy stop failed: \(error.localizedDescription)")
-        }
-        await removeTrustAnchorIfInstalled()
-    }
-
-    /// Trust is system-wide; revoke it when network mode stops so the always-trusted window matches the proxy run.
-    private func removeTrustAnchorIfInstalled() async {
-        let provider = authorityProvider
-        let installed = await Task.detached { provider.status() == .installedTrusted }.value
-        guard installed else { return }
-        do {
-            try await Task.detached(priority: .userInitiated) { try provider.removeTrust() }.value
-            logger.info("Revoked system trust anchor on network-mode stop")
-        } catch {
-            logger.error("Failed to revoke trust anchor on stop: \(error.localizedDescription)")
         }
     }
 

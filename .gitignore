@@ -16,7 +16,6 @@ xcuserdata/
 # Swift Package Manager
 .build/
 .swiftpm/
-Packages/*/.build/
 
 # Distribution artifacts
 APIGhost.dmg
